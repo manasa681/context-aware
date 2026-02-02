@@ -1,0 +1,1046 @@
+# Copyright 2025 Gurveer Singh Virk, Manthan Vijaywargia, Preet Sarda, Srikar Pothapragada
+# All Rights Reserved.
+# This code is submitted for the purpose of partial fulfilment of requirements for the award of the degree of Bachelor of Technology in Computer Science and Engineering at Keshav Memorial Institute of Technology, Hyderabad.
+# Any other use, copying, distribution, or modification requires explicit permission from the copyright holders.
+
+"""
+This module is an integration of COM logic with the Neo4jPropertyGraphStore class.
+"""
+from llama_index.graph_stores.neo4j import Neo4jPropertyGraphStore
+from llama_index.core.bridge.pydantic import PrivateAttr
+from llama_index.core.graph_stores.types import (
+    EntityNode, Relation
+)
+from llama_index.core import Settings
+from typing import Any, Dict, List, Optional, Tuple
+from ..reflex import Entity, Relationship
+import logging
+import neo4j
+
+logging.basicConfig(level=logging.INFO)
+BASE_ENTITY_LABEL = "__Entity__"
+BASE_NODE_LABEL = "__Node__"
+
+def check_if_not_null(props: List[str], values: List[Any]) -> None:
+    """Check if variable is not null and raise error accordingly."""
+    for prop, value in zip(props, values):
+        if not value:
+            raise ValueError(f"Parameter `{prop}` must not be None or empty string")
+
+FULL_TEXT_FULL_NAME_SEARCH_TEMPLATE = """
+Best matches for the entity {entity_name}:
+{matches}
+"""
+
+class COMStore(Neo4jPropertyGraphStore):
+    """
+    COM stands for Code Object Model.
+    This class is a subclass of Neo4jPropertyGraphStore and is used to store and retrieve code entities and their relationships in a Neo4j database.
+    It provides ways to create, update, and query entities and relationships in the database. The database stores the Python Modular Tree structure in the form of nodes and relationships.
+
+    Schema:
+    - Nodes: MODULE, CLASS, METHOD
+    - Relationships: HAS_CLASS, HAS_METHOD, INHERITS, IMPORTS
+    """
+    stores_text: bool = True
+    flat_metadata: bool = True
+    distance_strategy: str
+    index_name: str
+    keyword_index_name: str
+    hybrid_search: bool
+    node_label: str
+    embedding_node_property: str
+    text_node_property: str
+    retrieval_query: str
+    _support_metadata_filter: bool = PrivateAttr()
+    _is_enterprise: bool = PrivateAttr()
+    custom_fts_indices: Any = []
+
+    _root_modules: List[Dict] = PrivateAttr()
+    _children: List[Dict] = PrivateAttr()
+    _root_modules_index: int = PrivateAttr()
+    _children_index: int = PrivateAttr()
+    _last_root_modules_query: Dict = PrivateAttr()
+    _last_children_query: Dict = PrivateAttr()
+
+    def __init__(
+        self,
+        username: str,
+        password: str,
+        url: str,
+        database: Optional[str] = "neo4j",
+        index_name: str = "entity",
+        keyword_index_name: str = "keyword",
+        node_label: str = "__Node__",
+        embedding_node_property: str = "embedding",
+        text_node_property: str = "source",
+        retrieval_query: str = "",
+        refresh_schema: bool = True,
+        sanitize_query_output: bool = True,
+        enhanced_schema: bool = False,
+        **neo4j_kwargs: Any,
+    ) -> None:
+        self.index_name = index_name
+        self.keyword_index_name = keyword_index_name
+        self.node_label = node_label
+        self.embedding_node_property = embedding_node_property
+        self.text_node_property = text_node_property
+        self.retrieval_query = retrieval_query
+        self.database = database
+        super().__init__(
+            username,
+            password,
+            url,
+            database,
+            refresh_schema,
+            sanitize_query_output,
+            enhanced_schema,
+            **neo4j_kwargs,
+        )
+        check_if_not_null(
+            [
+                "index_name",
+                "node_label",
+                "embedding_node_property",
+                "text_node_property",
+            ],
+            [index_name, node_label, embedding_node_property, text_node_property],
+        )
+        self.create_required_indices()
+        self._root_modules = []
+        self._children = []
+        self._root_modules_index = 0
+        self._children_index = 0
+        self._last_root_modules_query = {}
+        self._last_children_query = {}
+
+    def create_required_indices(self) -> None:
+        """
+        This method constructs Cypher queries and executes them to create:
+        1. 5 full-text indices in Neo4j:
+            - one for ROOT_MODULE entities on 'name' and 'source' properties.
+            - one for MODULE entities on 'name' and 'source' properties.
+            - one for FUNCTION entities on 'name' and 'source' properties.
+            - one for CLASS entities on 'name' and 'source' properties.
+            - one for METHOD entities on 'name' and 'source' properties.
+        2. 5 vector indices:
+            - one for ROOT_MODULE entities on the 'embedding' property.
+            - one for FUNCTION entities on the 'embedding' property.
+            - one for MODULE entities on the 'embedding' property.
+            - one for CLASS entities on the 'embedding' property.
+            - one for METHOD entities on the 'embedding' property.
+
+        It uses the IF NOT EXISTS clause to avoid errors if the indices already exist.
+        """
+
+        # Create full-text indices
+        root_module_index_query = """
+        CREATE FULLTEXT INDEX root_module_index IF NOT EXISTS FOR (n:`ROOT_MODULE`) ON EACH [n.`name`]
+        """
+        self.database_query(root_module_index_query)
+
+        function_index_query = """
+        CREATE FULLTEXT INDEX function_index IF NOT EXISTS FOR (n:`FUNCTION`) ON EACH [n.`name`]
+        """
+        self.database_query(function_index_query)
+
+        module_index_query = """
+        CREATE FULLTEXT INDEX module_index IF NOT EXISTS FOR (n:`MODULE`) ON EACH [n.`name`]
+        """
+        self.database_query(module_index_query)
+
+        class_index_query = """
+        CREATE FULLTEXT INDEX class_index IF NOT EXISTS FOR (n:`CLASS`) ON EACH [n.`name`]
+        """
+        self.database_query(class_index_query)
+
+        method_index_query = """
+        CREATE FULLTEXT INDEX method_index IF NOT EXISTS FOR (n:`METHOD`) ON EACH [n.`name`]
+        """
+        self.database_query(method_index_query)
+
+        # Create vector indices
+        root_module_vector_index_query = """
+        CREATE VECTOR INDEX root_module_vector_index IF NOT EXISTS
+        FOR (m:`ROOT_MODULE`)
+        ON (m.`embedding`)
+        OPTIONS {indexConfig: {
+            `vector.dimensions`: 1024,
+            `vector.similarity_function`: 'cosine'
+        }}
+        """
+        self.database_query(root_module_vector_index_query)
+
+        function_vector_index_query = """
+        CREATE VECTOR INDEX function_vector_index IF NOT EXISTS
+        FOR (f:`FUNCTION`)
+        ON (f.`embedding`)
+        OPTIONS {indexConfig: {
+            `vector.dimensions`: 1024,
+            `vector.similarity_function`: 'cosine'
+        }}
+        """
+        self.database_query(function_vector_index_query)
+
+        module_vector_index_query = """
+        CREATE VECTOR INDEX module_vector_index IF NOT EXISTS
+        FOR (m:`MODULE`)
+        ON (m.`embedding`)
+        OPTIONS {indexConfig: {
+            `vector.dimensions`: 1024,
+            `vector.similarity_function`: 'cosine'
+        }}
+        """
+        self.database_query(module_vector_index_query)
+
+        class_vector_index_query = """
+        CREATE VECTOR INDEX class_vector_index IF NOT EXISTS
+        FOR (c:`CLASS`)
+        ON (c.`embedding`)
+        OPTIONS {indexConfig: {
+            `vector.dimensions`: 1024,
+            `vector.similarity_function`: 'cosine'
+        }}
+        """
+        self.database_query(class_vector_index_query)
+
+        method_vector_index_query = """
+        CREATE VECTOR INDEX method_vector_index IF NOT EXISTS
+        FOR (m:`METHOD`)
+        ON (m.`embedding`)
+        OPTIONS {indexConfig: {
+            `vector.dimensions`: 1024,
+            `vector.similarity_function`: 'cosine'
+        }}
+        """
+        self.database_query(method_vector_index_query)
+
+        general_fts_query = """
+        CREATE FULLTEXT INDEX general_fts_index IF NOT EXISTS FOR (n:__Entity__) ON EACH [n.name]
+        """
+        self.database_query(general_fts_query)
+
+    def retrieve_relevant_root_modules(self, query: str, top_k: int) -> str:
+        """
+        Retrieve all relevant root modules based on the query, using similarity search, and store them.
+
+        Args:
+            query (str): The query string.
+            top_k (int): The number of results to return. Defaults to 5.
+
+        Returns:
+            str: Top k relevant root modules based on the query formatted as a string.
+        """
+        # Clean input params
+        top_k = int(top_k)
+
+        # Create a Cypher query to return all root modules based on similarity to the query
+        retrieve_root_modules_query = """
+            MATCH (m:ROOT_MODULE)
+            WHERE m.embedding IS NOT NULL
+            WITH m,
+                vector.similarity.cosine(m.embedding, $query_vector) AS similarity
+            ORDER BY similarity DESC
+            RETURN m.name AS name, similarity AS score, m.summary AS summary
+        """
+
+        query_params = {
+            "query_vector": Settings.embed_model.get_query_embedding(query)
+        }
+
+        # Execute the query to retrieve all relevant root modules
+        results = self.database_query(retrieve_root_modules_query, query_params)
+
+        # Store the results
+        self._root_modules = results
+        self._root_modules_index = top_k
+        self._last_root_modules_query = {"query": query, "top_k": top_k}
+
+        # Format the top k results as a string
+        formatted_results = "Relevant Root Modules:\n\n" + "\n\n".join(
+            [f"{i+1}. **{result['name']}** (similarity score: {result['score']}):{result['summary']}" for i, result in enumerate(self._root_modules[:top_k])]
+        )
+
+        return formatted_results
+    
+    def retrieve_relevant_children_in_subtree(self, query: str, parent_name: str, top_k: int) -> str:
+        """
+        Retrieve all relevant IMMEDIATE children in the subtree of the given parent based on the query, using similarity search, and store them.
+
+        Args:
+            query (str): The query string.
+            parent_name (str): The name of the parent entity.
+            top_k (int): The number of results to return. Defaults to 5.
+
+        Returns:
+            str: Top k Relevant children in the subtree of the parent based on the query formatted as a string.
+        """
+        # Clean input params
+        top_k = int(top_k)
+        
+        # Embed the query
+        query_vector = Settings.embed_model.get_query_embedding(query)
+
+        # Use a cypher query to return all IMMEDIATE children of the parent entity, sorted by similarity to the query
+        sort_and_return_children_query = """
+            MATCH (parent {name: $parent_name})-[:HAS_SUBMODULE|HAS_CLASS|HAS_METHOD|HAS_FUNCTION|EXPOSES]->(child)
+            WHERE child.embedding IS NOT NULL
+            WITH parent, child,
+                vector.similarity.cosine(child.embedding, $query_vector) AS similarity
+            ORDER BY similarity DESC
+            RETURN child.name AS name, similarity AS score, labels(child) AS labels, child.summary AS summary
+        """
+
+        query_params = {
+            "parent_name": parent_name,
+            "query_vector": query_vector,
+        }
+
+        try:
+            records = self.database_query(sort_and_return_children_query, query_params)
+
+            # Filter out base labels and retain only the relevant labels
+            for record in records:
+                record["labels"] = [label for label in record["labels"] if label not in [BASE_ENTITY_LABEL, BASE_NODE_LABEL]]
+
+            # Store the results
+            self._children = records
+            self._children_index = top_k
+            self._last_children_query = {"query": query, "parent_name": parent_name, "top_k": top_k}
+
+            # Format the top k results as a string
+            formatted_results = "Relevant Children in Subtree:\n\n" + "\n\n".join(
+                [f"{i+1}. **{result['name']}** (similarity score: {result['score']}, relevant labels: {result['labels']}):\n{result['summary']}" for i, result in enumerate(self._children[:top_k])]
+            )
+            
+            return formatted_results
+        
+        except Exception as e:
+            logging.error(f"Error retrieving relevant children in subtree: {e}")
+            return []
+
+    def next_entities(self, from_: str, top_k: int) -> str:
+        """
+        Retrieve the next top_k entities from the stored list.
+
+        Args:
+            from_ (str): "ROOT_MODULE" or "CHILDREN", indicating which list to retrieve from.
+            top_k (int): The number of entities to retrieve.
+
+        Returns:
+            str: Formatted string of the next top_k entities.
+        """
+        top_k = int(top_k)
+        if from_ == "ROOT_MODULE":
+            if self._root_modules == None or self._root_modules_index == -1:
+                return "NO ROOT MODULES HAVE BEEN QUERIED FOR. PROCEED WITH QUERYING `retrieve_relevant_root_modules`."
+            start_index = self._root_modules_index
+            end_index = min(start_index + top_k, len(self._root_modules))
+            entities = self._root_modules[start_index:end_index]
+            self._root_modules_index = end_index
+            formatted_results = "Next Relevant Root Modules:\n\n" + "\n\n".join(
+                [f"{i+1}. **{result['name']}** (similarity score: {result['score']}):{result['summary']}" for i, result in enumerate(entities)]
+            )
+            if end_index == len(self._root_modules):
+                formatted_results += "\n\nALL RELEVANT ROOT MODULES RETRIEVED. PROCEED WITH ANOTHER QUERY USING `retrieve_relevant_root_modules`."
+                self._root_modules = None
+                self._root_modules_index = -1
+
+        elif from_ == "CHILDREN":
+            if self._children == None or self._children_index == -1:
+                return "NO CHILDREN HAVE BEEN QUERIED FOR. PROCEED WITH QUERYING `retrieve_relevant_children_in_subtree`."
+            start_index = self._children_index
+            end_index = min(start_index + top_k, len(self._children))
+            entities = self._children[start_index:end_index]
+            self._children_index = end_index
+            formatted_results = "Next Relevant Children in Subtree:\n\n" + "\n\n".join(
+                [f"{i+1}. **{result['name']}** (similarity score: {result['score']}, relevant labels: {result['labels']}):\n{result['summary']}" for i, result in enumerate(entities)]
+            )
+            if end_index == len(self._root_modules):
+                formatted_results += "\n\nALL RELEVANT CHILDREN RETRIEVED. PROCEED WITH ANOTHER QUERY USING `retrieve_relevant_children_in_subtree`."
+                self._children = None
+                self._children_index = -1
+        else:
+            raise ValueError("`from` must be either 'ROOT_MODULE' or 'CHILDREN'")
+
+        return formatted_results
+
+    def query_vector_index(
+        self, index_name: str, query: str | List[float], top_k: int = 10,
+        **kwargs: Any
+    ) -> List[Dict]:
+        """
+        Query a vector index.
+
+        Args:
+            index_name (str): The name of the vector index, restricted to `method_vector_index`, `class_vector_index` and `module_vector_index`.
+            query (str or List[float]): The query or query vector embedding.
+            top_k (int): The number of results to return. Defaults to 10.
+
+        Returns:
+            List[Dict]: A list of dictionaries containing the query results.
+        """
+        query_vector = None
+
+        if isinstance(query, str):
+            query_vector = Settings.embed_model.get_query_embedding(query)
+        else:
+            query_vector = query
+
+        return_fields = ["name", "summary", "source"]
+        return_fields_str = ", ".join([f"n.{field} AS {field}" for field in return_fields])
+
+        query_str = f"""
+        CALL db.index.vector.queryNodes($index_name, $top_k, $query_vector)
+        YIELD node AS n, score
+        RETURN {return_fields_str}, score, labels(n) as labels
+        """
+        query_params = {
+            "index_name": index_name,
+            "top_k": top_k,
+            "query_vector": query_vector,
+        }
+
+        try:
+            records = self.database_query(query_str, query_params)
+            return records
+        except Exception as e:
+            logging.error(f"Error querying vector index '{index_name}': {e}")
+            return []
+
+    def query_fulltext_index(
+        self, index_name: str, query: str,
+        **kwargs: Any
+    ) -> List[Dict]:
+        """
+        Query a full-text index.
+
+        Args:
+            index_name (str): The name of the full-text index, restricted to `module_index`, `class_index` and `method_index`.
+            query (str): The query string.
+        Returns:
+            List[Dict]: A list of dictionaries containing the query results.
+        """
+        return_fields = ["name", "source"]
+        return_fields_str = ", ".join([f"n.{field} AS {field}" for field in return_fields])
+
+        query_str = f"""
+        CALL db.index.fulltext.queryNodes($index_name, $query)
+        YIELD node AS n, score
+        RETURN {return_fields_str}, score
+        """
+        query_params = {
+            "index_name": index_name,
+            "query": query,
+        }
+
+        try:
+            records = self.database_query(query_str, query_params)
+            return records
+        except Exception as e:
+            logging.error(f"Error querying full-text index '{index_name}': {e}")
+            return []
+
+    def similarity_search_without_index(
+        self,
+        labels: List[str],
+        query: str | List[float],
+        top_k: int = 10,
+        **kwargs: Any,
+    ) -> List[Dict]:
+        """
+        Perform a similarity search without using an index.
+
+        Args:
+            labels (List[str]): A list of labels to query (e.g., ["MODULE", "CLASS", "METHOD"]).
+            query (str or List[float]): The query or query vector embedding.
+            top_k (int): The number of results to return. Defaults to 10.
+
+        Returns:
+            List[Dict]: A list of dictionaries containing the query results.
+        """
+        query_vector = None
+        if isinstance(query, str):
+            query_vector = Settings.embed_model.get_query_embedding(query)
+        else:
+            query_vector = query
+        return_fields = ["name", "source"]
+        return_fields_str = ", ".join([f"n.{field} AS {field}" for field in return_fields])
+
+        query_str = f"""
+        MATCH (n)
+        WHERE any(label in labels(n) WHERE label IN $labels)
+        AND n.{self.embedding_node_property} IS NOT NULL
+        WITH n,
+        vector.similarity.cosine(n.{self.embedding_node_property}, $query_vector) AS similarity
+        ORDER BY similarity DESC
+        LIMIT $top_k
+        RETURN {return_fields_str}, labels(n) AS all_labels, similarity AS score
+        """
+
+        query_params = {
+            "labels": labels,
+            "query_vector": query_vector,
+            "top_k": top_k,
+        }
+
+        try:
+            records = self.database_query(query_str, query_params)
+            return records
+        except Exception as e:
+            logging.error(f"Error performing similarity search: {e}")
+            return []
+
+    def database_query(
+        self,
+        query: str,
+        params: Optional[Dict[str, Any]] = None,
+    ) -> Any:
+        """
+        Execute a cypher query in the Neo4j database.
+
+        Args:
+            query (str): The query string.
+            params (Optional[Dict[str, Any]]): A dictionary of parameters to pass to the query.
+        """
+        params = params or {}
+        try:
+            data, _, _ = self._driver.execute_query(
+                query, database_=self.database, parameters_=params
+            )
+            return [r.data() for r in data]
+        except neo4j.exceptions.Neo4jError as e:
+            if not (
+                (
+                    (  # isCallInTransactionError
+                        e.code == "Neo.DatabaseError.Statement.ExecutionFailed"
+                        or e.code
+                        == "Neo.DatabaseError.Transaction.TransactionStartFailed"
+                    )
+                    and "in an implicit transaction" in e.message
+                )
+                or (  # isPeriodicCommitError
+                    e.code == "Neo.ClientError.Statement.SemanticError"
+                    and (
+                        "in an open transaction is not possible" in e.message
+                        or "tried to execute in an explicit transaction" in e.message
+                    )
+                )
+            ):
+                raise
+        # Fallback to allow implicit transactions
+        with self._driver.session(database=self.database) as session:
+            data = session.run(neo4j.Query(text=query), params)
+            return [r.data() for r in data]
+
+    def upsert_to_neo4j(
+            self, 
+            module_name: str, 
+            entities: List[Entity], 
+            relations: List[Relationship], 
+            other_relations: Dict[str, List[Tuple]],
+            embed_nodes: Optional[bool] = False
+        ) -> None:
+        """
+        Upsert entities and relationships into Neo4j.
+
+        Args:
+            module_name (str): The name of the module.
+            entities (List[Entity]): List of entity nodes to upsert.
+            relations (List[Relationship]): List of relationships to upsert.
+            other_relations (Dict[str, List[Tuple]]): Dictionary containing other relations.
+        """
+        # Convert Entity to EntityNode and Relationship to Relation
+        entity_nodes = []
+        entities_to_entity_nodes = {}
+
+        for entity in entities:
+            entity_node = EntityNode(
+                label=entity.label,
+                name=entity.name,
+                properties=entity.properties
+            )
+            entity_nodes.append(entity_node)
+            entities_to_entity_nodes[entity.name] = entity_node
+
+        relations = [
+            Relation(
+                label=r.label,
+                source_id=entities_to_entity_nodes[r.from_entity.name].id,
+                target_id=entities_to_entity_nodes[r.to_entity.name].id,
+                properties=r.properties
+            ) for r in relations
+        ]
+
+        self.upsert_nodes(entity_nodes)
+        self.upsert_relations(relations)
+
+        # Embed the nodes if specified
+        if embed_nodes:
+            self._embed_nodes()
+
+        # Add labels recursively
+        self._handle_inherited_methods(module_name)
+
+        # Add INHERITS and IMPORTS relations as properties to the respective nodes
+        self._add_other_relations_as_properties(other_relations)
+
+        # Process INHERITS and IMPORTS relations
+        self._process_other_relations()
+
+        # Set the shortest call paths for all nodes in the module
+        self._set_shortest_call_paths(module_name)
+
+        # Add special labels to entities starting with '_'
+        self._add_special_labels(module_name)
+
+    def _add_special_labels(self, module_name: str):
+        """
+        Add internal labels to entities starting with '_' in the specified module's subtree.
+
+        Args:
+            module_name (str): The name of the module.
+        """
+        # Create cypher queries to add special labels to entities starting with '_'
+        add_dunder_labels_query = (
+            """
+            MATCH (root:ROOT_MODULE {name: $module_name})-[:HAS_SUBMODULE|HAS_CLASS|HAS_METHOD|HAS_FUNCTION|EXPOSES*]->(children:FUNCTION|METHOD)
+            WHERE children.__name__ STARTS WITH '__' AND children.__name__ ENDS WITH '__'
+            CALL apoc.create.addLabels(children, ['DUNDER'])
+            YIELD node
+            RETURN count(node) AS numNodesLabeled
+            """
+        )
+        add_private_labels_query = (
+            """
+            MATCH (root:ROOT_MODULE {name: $module_name})-[:HAS_SUBMODULE|HAS_CLASS|HAS_METHOD|HAS_FUNCTION|EXPOSES*]->(children)
+            WHERE children.__name__ STARTS WITH '__' AND NOT children.__name__ ENDS WITH '__'
+            CALL apoc.create.addLabels(children, ['PRIVATE'])
+            YIELD node
+            RETURN count(node) AS numNodesLabeled
+            """
+        )
+        add_internal_labels_query = (
+            """
+            MATCH (root:ROOT_MODULE {name: $module_name})-[:HAS_SUBMODULE|HAS_CLASS|HAS_METHOD|HAS_FUNCTION|EXPOSES*]->(children)
+            WHERE NOT children.__name__ STARTS WITH '__' AND (children.__name__ STARTS WITH '_' OR children.shortest_call_path CONTAINS '._')
+            CALL apoc.create.addLabels(children, ['INTERNAL'])
+            YIELD node
+            RETURN count(node) AS numNodesLabeled
+            """
+        )
+
+        self.structured_query(add_dunder_labels_query, {"module_name": module_name})
+        self.structured_query(add_private_labels_query, {"module_name": module_name})
+        self.structured_query(add_internal_labels_query, {"module_name": module_name})
+
+    def _add_other_relations_as_properties(self, other_relations: Dict[str, List[Tuple]]):
+        """
+        Add INHERITS and IMPORTS relations as properties to the respective nodes.
+
+        Args:
+            other_relations (Dict[str, List[Tuple]]): Dictionary containing INHERITS and IMPORTS relations.
+        """
+        inherits_relations = other_relations.get("INHERITS", [])
+        imports_relations = other_relations.get("IMPORTS", [])
+        exposes_relations = other_relations.get("EXPOSES", [])
+        add_inherits_query = (
+            """
+            UNWIND $inherits_relations AS rel
+            MATCH (c:CLASS {name: rel[0]})
+            SET c.INHERITS = apoc.coll.toSet(coalesce(c.INHERITS, []) + rel[1])
+            """
+        )
+        add_imports_query = (
+            """
+            UNWIND $imports_relations AS rel
+            MATCH (e {name: rel[0]})
+            SET e.IMPORTS = apoc.coll.toSet(coalesce(e.IMPORTS, []) + rel[1])
+            """
+        )
+        add_exposes_query = (
+            """
+            UNWIND $exposes_relations AS rel
+            MATCH (m {name: rel[0]})
+            SET m.EXPOSES = apoc.coll.toSet(coalesce(m.EXPOSES, []) + rel[1])
+            """
+        )
+        self.structured_query(add_inherits_query, {"inherits_relations": inherits_relations})
+        self.structured_query(add_imports_query, {"imports_relations": imports_relations})
+        self.structured_query(add_exposes_query, {"exposes_relations": exposes_relations})
+
+    def _process_other_relations(self):
+        """
+        Execute Cypher queries to create relations on existing nodes with INHERITS, IMPORTS and EXPOSES properties.
+        Clear names from the INHERITS, IMPORTS and EXPOSES property arrays of the nodes if the relations could be created successfully.
+        """
+        process_inherits_query = (
+            """
+            MATCH (c:CLASS)
+            WHERE c.INHERITS IS NOT NULL
+            UNWIND c.INHERITS AS parent
+            MATCH (p:CLASS {name: parent})
+            MERGE (c)-[:INHERITS]->(p)
+            WITH c, COLLECT(parent) AS parentNames
+            SET c.INHERITS = [name IN c.INHERITS WHERE NOT name IN parentNames]
+            SET c.NEW_INHERIT_RELS = parentNames
+            """
+        )
+        process_imports_query = (
+            """
+            MATCH (e1)
+            WHERE e1.IMPORTS IS NOT NULL
+            UNWIND e1.IMPORTS AS importee
+            MATCH (e2 {name: importee})
+            MERGE (e1)-[:IMPORTS]->(e2)
+            WITH e1, COLLECT(importee) AS importeeNames
+            SET e1.IMPORTS = [name IN e1.IMPORTS WHERE NOT name IN importeeNames]
+            """
+        )
+        process_exposes_query = (
+            """
+            MATCH (m:MODULE|ROOT_MODULE)
+            WHERE m.EXPOSES IS NOT NULL
+            UNWIND m.EXPOSES AS exposed
+            MATCH (e {name: exposed})
+            MERGE (m)-[:EXPOSES]->(e)
+            WITH m, COLLECT(exposed) AS exposedNames
+            SET m.EXPOSES = [name IN m.EXPOSES WHERE NOT name IN exposedNames]
+            """
+        )
+        cleanup_empty_INHERITS_query = (
+            """
+            MATCH (n)
+            WHERE n.INHERITS IS NOT NULL AND size(n.INHERITS) = 0
+            REMOVE n.INHERITS
+            """
+        )
+        cleanup_empty_IMPORTS_query = (
+            """
+            MATCH (n)
+            WHERE n.IMPORTS IS NOT NULL AND size(n.IMPORTS) = 0
+            REMOVE n.IMPORTS
+            """
+        )
+        cleanup_empty_EXPOSES_query = (
+            """
+            MATCH (n)
+            WHERE n.EXPOSES IS NOT NULL AND size(n.EXPOSES) = 0
+            REMOVE n.EXPOSES
+            """
+        )
+        add_names_to_EXPOSES_rels_query = (
+            """
+            MATCH (n)-[r:EXPOSES]->(m)
+            WHERE r.name IS NULL
+            SET r.name = n.name + "." + m.__name__
+            RETURN count(r)
+            """
+        )
+
+        self.structured_query(process_inherits_query)
+        self.structured_query(process_imports_query)
+        self.structured_query(process_exposes_query)
+        self.structured_query(cleanup_empty_INHERITS_query)
+        self.structured_query(cleanup_empty_IMPORTS_query)
+        self.structured_query(cleanup_empty_EXPOSES_query)
+        self.structured_query(add_names_to_EXPOSES_rels_query)
+
+    def _set_shortest_call_paths(self, module_name: str):
+        """
+        Set the shortest call paths for all nodes in the module.
+
+        Args:
+            module_name (str): The name of the module.
+        """
+        # Set the shortest call paths for all nodes in the module tree (recursively)
+        set_shortest_call_paths_query = (
+            """
+            MATCH (end:MODULE|FUNCTION|CLASS|METHOD)<-[:HAS_SUBMODULE|HAS_CLASS|HAS_METHOD|HAS_FUNCTION|EXPOSES*]-(root:ROOT_MODULE {name: $module_name})
+            WITH root, collect(end) AS endNodes
+            CALL apoc.path.spanningTree(root, {
+            relationshipFilter: 'HAS_SUBMODULE>|HAS_CLASS>|HAS_METHOD>|HAS_FUNCTION>|EXPOSES>',
+            endNodes: endNodes
+            })
+            YIELD path
+            WITH nodes(path) AS nodesInPath
+            WITH LAST(nodesInPath) AS targetNode, nodesInPath[-2] as parentNode
+            WHERE targetNode.shortest_call_path IS NULL
+            SET targetNode.shortest_call_path =
+            CASE
+                WHEN size(parentNode.name + "." + targetNode.__name__) < size(targetNode.name)
+                THEN parentNode.name + "." + targetNode.__name__
+                ELSE targetNode.name
+            END
+            RETURN count(targetNode) AS numPathsSet
+            """
+        )
+        numPathsSet = self.structured_query(set_shortest_call_paths_query, {"module_name": module_name})[0]["numPathsSet"]
+        while numPathsSet > 0:
+            numPathsSet = self.structured_query(set_shortest_call_paths_query, {"module_name": module_name})[0]["numPathsSet"]
+
+    def _handle_inherited_methods(self, module_name: str):
+        """
+        Create HAS_METHOD relations for inherited methods for all classes in the specified module.
+
+        Args:
+            module_name (str): The name of the module.
+        """
+        handle_inheritance_query = (
+            """
+            MATCH (child:CLASS)
+            WHERE child.NEW_INHERIT_RELS IS NOT NULL
+            WITH child, child.NEW_INHERIT_RELS AS parentNames
+            REMOVE child.NEW_INHERIT_RELS
+            WITH child, parentNames
+            UNWIND parentNames AS parentName
+            MATCH (parent:CLASS {name: parentName})-[:HAS_METHOD]->(member)
+            WHERE NOT EXISTS {
+                MATCH (child)-[:HAS_METHOD]->(childMethod)
+                WHERE childMethod.__name__ = member.__name__ AND childMethod.signature = member.signature
+            }
+            WITH child, collect(DISTINCT member) AS members
+            UNWIND members AS member
+            MERGE (child)-[:HAS_METHOD]->(member)
+            WITH DISTINCT child, collect(member) AS members
+            RETURN child.name AS ChildClass, size(members) AS TotalParentMembersLabeled
+            """
+        )
+        self.structured_query(handle_inheritance_query)
+
+    def _remove_empty_values(self, input_dict):
+        """
+        Remove entries with empty values from the dictionary.
+
+        Parameters:
+        input_dict (dict): The dictionary from which empty values need to be removed.
+
+        Returns:
+        dict: A new dictionary with all empty values removed.
+        """
+        # Create a new dictionary excluding empty values
+        return {key: value for key, value in input_dict.items() if value}
+
+    def _embed_nodes(self):
+        """
+        Embed newly created nodes.
+        """
+        retrieve_new_nodes = (
+            """
+            MATCH (e)
+            WHERE NOT e:INTERNAL
+            AND NOT e:PRIVATE
+            AND NOT e:DUNDER
+            AND e.embedding IS NULL
+            RETURN
+            e.id AS name,
+            labels(e)[0] AS type,
+            properties(e) AS properties
+            """
+        )
+        new_nodes = self.structured_query(retrieve_new_nodes)
+        if not new_nodes:
+            return
+        
+        logging.info(f"Found {len(new_nodes)} new nodes to embed.")
+
+        entity_nodes, summaries = [], []
+        # Create EntityNode objects for each node
+        for node in new_nodes:
+            entity_node = EntityNode(
+                label=node["type"],
+                name=node["name"],
+                properties=self._remove_empty_values(node["properties"])
+            )
+            entity_nodes.append(entity_node)
+            summary = entity_node.properties.get("summary", "")
+    
+            if node["type"] in ("ROOT_MODULE", "MODULE", "CLASS"):
+                docstring = self._get_docstring(entity_node.properties.get("source", ""))
+                if docstring is not None and len(docstring) > 0:
+                    summary += f"\n\nDocstring:\n{docstring}"
+        
+            summaries.append(summary)
+
+        # Embed the nodes
+        embeddings = Settings.embed_model.get_text_embedding_batch(
+            summaries,
+            show_progress=True
+        )
+
+        for i, node in enumerate(entity_nodes):
+            node.properties[self.embedding_node_property] = embeddings[i]
+
+        self.upsert_nodes(entity_nodes)
+
+    def _get_entity_info(self, entity_name: str) -> List[str]:
+        """
+        Get information about the entity.
+
+        Args:
+            entity_name (str): The name of the entity.
+
+        Returns:
+            List[str]: Information about the entity.
+        """
+        get_entity_info_query = (
+            """
+MATCH (end {name: $entity_name})
+OPTIONAL MATCH (end:CLASS)-[:HAS_METHOD]->(init {__name__: "__init__"})
+WHERE "CLASS" IN labels(end)
+RETURN 
+    end.name AS name, 
+    end.__name__ AS __name__, 
+    end.summary AS summary, 
+    CASE 
+        WHEN "CLASS" IN labels(end) AND init IS NOT NULL THEN init.signature
+        ELSE end.signature
+    END AS signature,
+    end.llm_signature AS llm_signature, 
+    end.shortest_call_path AS shortest_call_path,
+    end.doc AS docstring
+            """
+        )
+        result = self.structured_query(get_entity_info_query, {"entity_name": entity_name})
+        return result if result else []
+
+    def _get_retrieved_entity_representation(self, retrieved_node: Dict) -> str:
+        """
+        Get the representation of the retrieved entity.
+
+        Args:
+            retrieved_node (Dict): The retrieved node.
+
+        Returns:
+            str: The representation of the retrieved entity.
+        """
+        entity_representation = f"""
+*Name*: {retrieved_node["__name__"]}
+*Full Path*: {retrieved_node["name"]}
+*Shortest Call Path*: {retrieved_node["shortest_call_path"]}
+*Signature*: {retrieved_node["signature"]}
+*Signature identified by LLM as JSON (ONLY TO BE USED IF TYPES CANNOT BE ASCERTAINED FROM THE `Signature` FIELD)*: 
+{retrieved_node["llm_signature"]}
+
+*Summary of the Entity*:
+```
+{retrieved_node["summary"]}
+```
+
+*Docstring*:
+```
+{retrieved_node["docstring"]}
+```
+        """
+        return entity_representation
+    
+    def get_entity_info(self, entity_name: str) -> str:
+        """
+        Get information about the entity.
+
+        Args:
+            entity_name (str): The name of the entity.
+
+        Returns:
+            str: Information about the entity.
+        """
+        entity_node = self._get_entity_info(entity_name)
+        if not entity_node:
+            return f"No information found for the entity: {entity_name}"
+
+        entity_representation = self._get_retrieved_entity_representation(entity_node[0])
+        return entity_representation
+    
+    def get_info_for_entities(self, entity_names: List[str]) -> str:
+        """
+        Get information about multiple entities.
+
+        Args:
+            entity_names (List[str]): List of entity names.
+
+        Returns:
+            str: Information about the entities.
+        """
+        results = []
+        for name in entity_names:
+            entity_info = self.get_entity_info(name)
+            results.append(entity_info)
+
+        return "\n\n".join(results)
+    
+    def get_full_path_name(self, name: str) -> str:
+        """
+        Get the full path name of the entity.
+
+        Args:
+            name (str): The name of the entity.
+
+        Returns:
+            str: The full path name of the entity.
+        """
+        retrieve_node_by_name_query = (
+            """
+            MATCH (n:METHOD|FUNCTION|CLASS|MODULE {name: $name})
+            RETURN n.name AS name
+            """
+        )
+
+        # Execute the query to retrieve the node by name
+        retrieved_node = self.structured_query(retrieve_node_by_name_query, {"name": name})
+
+        if retrieved_node:
+            retrieved_name = retrieved_node[0]["name"]
+            return f"Full path name found for the entity {name}: {retrieved_name}"
+
+        # If no relevant nodes are found, process the name for regex search
+        processed_name = name.replace(".", ".*\.")
+        name_till_dotunderscore = processed_name
+        if ".*\._" in name_till_dotunderscore:
+            name_till_dotunderscore = name_till_dotunderscore.split(".*\._")[0] + ".*"
+        name_till_dotunderscore = f'/{name_till_dotunderscore}/'
+        logging.info(f"Processed name for regex search: {processed_name}")
+        logging.info(f"Processed name for regex search till ._: {name_till_dotunderscore}")
+
+        # Prepare a Cypher query to search for the name in the database, using FTS with regex first, then direct match
+        full_text_search_query = (
+            """
+            CALL db.index.fulltext.queryNodes($index_name, $name_till_dotunderscore)
+            YIELD node AS n, score
+            WHERE n.name =~ $name
+            RETURN n.name AS name
+            """
+        )
+
+        records = self.structured_query(full_text_search_query, {
+            "index_name": "general_fts_index",
+            "name_till_dotunderscore": name_till_dotunderscore,
+            "name": processed_name
+        })
+
+        if not records:
+            return f"No full path name found for the entity: {name}"  
+
+        records_str = "\n\n".join([f"{i + 1}. {record['name']}" for i, record in enumerate(records)])
+        result = FULL_TEXT_FULL_NAME_SEARCH_TEMPLATE.format(
+            entity_name=name,
+            matches=records_str
+        )
+
+        return result
+    
+    def get_full_path_names(self, names: List[str]) -> str:
+        """
+        Get the full path names of multiple entities.
+
+        Args:
+            names (List[str]): List of entity names.
+
+        Returns:
+            str: The full path names of the entities.
+        """
+        results = []
+        for name in names:
+            full_path_name = self.get_full_path_name(name)
+            results.append(full_path_name)
+
+        return "\n\n".join(results)
