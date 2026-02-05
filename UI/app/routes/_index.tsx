@@ -1,16 +1,27 @@
 import type { MetaFunction } from "@remix-run/node";
-import { Box, Container, Typography, Button, Card, CardContent, useTheme } from "@mui/material";
+import {
+  Box,
+  Container,
+  Typography,
+  Button,
+  Card,
+  CardContent,
+  useTheme,
+} from "@mui/material";
 import CodeIcon from "@mui/icons-material/Code";
 import SchemaIcon from "@mui/icons-material/Schema";
 import AutoFixHighIcon from "@mui/icons-material/AutoFixHigh";
-import ArrowForwardIcon from '@mui/icons-material/ArrowForward';
+import ArrowForwardIcon from "@mui/icons-material/ArrowForward";
 import { Link } from "@remix-run/react";
 
 export const meta: MetaFunction = () => {
   return [
-    { charSet: "utf-8" },
     { title: "CodeSage - Intelligent Code Analysis & Generation" },
-    { name: "description", content: "CodeSage: Your AI-powered code analysis and generation platform" },
+    {
+      name: "description",
+      content:
+        "CodeSage: Your AI-powered code analysis and generation platform",
+    },
   ];
 };
 
@@ -32,32 +43,9 @@ export default function Index() {
           sx={{
             textAlign: "center",
             mb: { xs: 8, md: 10 },
-            mt: { xs: 4, md: 6 }
+            mt: { xs: 4, md: 6 },
           }}
         >
-          {/*<Box
-            sx={{
-              display: 'inline-flex',
-              alignItems: 'center',
-              bgcolor: 'rgba(25, 118, 210, 0.08)',
-              px: 2.5,
-              py: 1,
-              borderRadius: 6,
-              mb: 3
-            }}
-          >
-            <Typography
-              variant="subtitle2"
-              sx={{
-                color: 'primary.main',
-                fontWeight: 600,
-                letterSpacing: '0.03em',
-              }}
-            >
-              BETA RELEASE NOW AVAILABLE
-            </Typography>
-          </Box>*/}
-
           <Typography
             variant="h1"
             component="h1"
@@ -67,11 +55,11 @@ export default function Index() {
               fontSize: { xs: "2.5rem", sm: "3.5rem", md: "4rem" },
               letterSpacing: "-0.02em",
               lineHeight: 1.1,
-              background: 'linear-gradient(45deg, #1976d2, #8a4fff)',
-              backgroundClip: 'text',
-              textFillColor: 'transparent',
-              WebkitBackgroundClip: 'text',
-              WebkitTextFillColor: 'transparent',
+              background: "linear-gradient(45deg, #1976d2, #8a4fff)",
+              backgroundClip: "text",
+              textFillColor: "transparent",
+              WebkitBackgroundClip: "text",
+              WebkitTextFillColor: "transparent",
             }}
           >
             Coding, Amplified by Intelligence
@@ -89,8 +77,8 @@ export default function Index() {
               fontSize: { xs: "1.1rem", md: "1.3rem" },
             }}
           >
-            Your intelligent AI assistant that helps analyze, document, and generate code
-            for modern software development teams
+            Your intelligent AI assistant that helps analyze, document, and
+            generate code for modern software development teams
           </Typography>
 
           <Box
@@ -99,15 +87,15 @@ export default function Index() {
               gap: 3,
               justifyContent: "center",
               mb: 2,
-              flexDirection: { xs: 'column', sm: 'row' },
-              alignItems: 'center',
-              maxWidth: '500px',
-              mx: 'auto'
+              flexDirection: { xs: "column", sm: "row" },
+              alignItems: "center",
+              maxWidth: "500px",
+              mx: "auto",
             }}
           >
             <Button
               component={Link}
-              to="/login"
+              to="/signup"
               variant="contained"
               size="large"
               endIcon={<ArrowForwardIcon />}
@@ -118,22 +106,22 @@ export default function Index() {
                 textTransform: "none",
                 fontSize: "1.1rem",
                 fontWeight: 600,
-                letterSpacing: '0.02em',
-                boxShadow: '0 8px 16px rgba(25, 118, 210, 0.2)',
-                transition: 'all 0.3s ease',
-                width: { xs: '100%', sm: 'auto' },
-                '&:hover': {
-                  transform: 'translateY(-3px)',
-                  boxShadow: '0 12px 20px rgba(25, 118, 210, 0.25)',
-                }
+                letterSpacing: "0.02em",
+                boxShadow: "0 8px 16px rgba(25, 118, 210, 0.2)",
+                transition: "all 0.3s ease",
+                width: { xs: "100%", sm: "auto" },
+                "&:hover": {
+                  transform: "translateY(-3px)",
+                  boxShadow: "0 12px 20px rgba(25, 118, 210, 0.25)",
+                },
               }}
             >
               Get Started
             </Button>
 
-            {/*<Button
+            <Button
               component={Link}
-              to="/signup"
+              to="/login"
               variant="outlined"
               size="large"
               sx={{
@@ -144,39 +132,27 @@ export default function Index() {
                 fontSize: "1.1rem",
                 fontWeight: 600,
                 borderWidth: 2,
-                letterSpacing: '0.02em',
-                transition: 'all 0.3s ease',
-                width: { xs: '100%', sm: 'auto' },
-                '&:hover': {
+                letterSpacing: "0.02em",
+                transition: "all 0.3s ease",
+                width: { xs: "100%", sm: "auto" },
+                "&:hover": {
                   borderWidth: 2,
-                  background: 'rgba(25, 118, 210, 0.04)',
-                }
+                  background: "rgba(25, 118, 210, 0.04)",
+                },
               }}
             >
-              Try Demo
-            </Button>*/}
+              Log In
+            </Button>
           </Box>
-
-          {/* <Typography 
-            variant="body2" 
-            color="text.secondary"
-            sx={{ 
-              mt: 2,
-              fontSize: '0.9rem',
-              opacity: 0.8 
-            }}
-          >
-            No credit card required. Free tier includes 100 requests per day.
-          </Typography> */}
         </Box>
 
         {/* Features Section */}
-        <Box 
+        <Box
           sx={{
-            display: 'grid',
-            gridTemplateColumns: { xs: '1fr', md: 'repeat(3, 1fr)' },
+            display: "grid",
+            gridTemplateColumns: { xs: "1fr", md: "repeat(3, 1fr)" },
             gap: 4,
-            mb: { xs: 8, md: 12 }
+            mb: { xs: 8, md: 12 },
           }}
         >
           <FeatureCard
@@ -202,9 +178,10 @@ export default function Index() {
             textAlign: "center",
             p: 5,
             borderRadius: 4,
-            background: 'linear-gradient(145deg, rgba(25, 118, 210, 0.05) 0%, rgba(138, 79, 255, 0.05) 100%)',
-            border: '1px solid',
-            borderColor: 'divider',
+            background:
+              "linear-gradient(145deg, rgba(25, 118, 210, 0.05) 0%, rgba(138, 79, 255, 0.05) 100%)",
+            border: "1px solid",
+            borderColor: "divider",
           }}
         >
           <Typography
@@ -220,23 +197,7 @@ export default function Index() {
             Ready to transform your coding workflow?
           </Typography>
 
-          {/* <Typography
-            variant="body1"
-            sx={{
-              color: "text.secondary",
-              maxWidth: "650px",
-              mx: "auto",
-              mb: 4,
-              fontSize: "1.1rem",
-            }}
-          >
-            Join thousands of developers who are already using CodeSage to work smarter, not harder.
-          </Typography> */}
-
-          <Link
-            to="/login"
-            style={{ textDecoration: 'none' }}
-          >
+          <Link to="/chat" style={{ textDecoration: "none" }}>
             <Button
               variant="contained"
               size="large"
@@ -247,12 +208,12 @@ export default function Index() {
                 textTransform: "none",
                 fontSize: "1.1rem",
                 fontWeight: 600,
-                boxShadow: '0 8px 16px rgba(25, 118, 210, 0.2)',
-                transition: 'all 0.3s ease',
-                '&:hover': {
-                  transform: 'translateY(-3px)',
-                  boxShadow: '0 12px 20px rgba(25, 118, 210, 0.25)',
-                }
+                boxShadow: "0 8px 16px rgba(25, 118, 210, 0.2)",
+                transition: "all 0.3s ease",
+                "&:hover": {
+                  transform: "translateY(-3px)",
+                  boxShadow: "0 12px 20px rgba(25, 118, 210, 0.25)",
+                },
               }}
             >
               Start Using CodeSage
@@ -265,7 +226,15 @@ export default function Index() {
   );
 }
 
-function FeatureCard({ title, description, icon }: { title: string; description: string; icon: React.ReactNode }) {
+function FeatureCard({
+  title,
+  description,
+  icon,
+}: {
+  title: string;
+  description: string;
+  icon: React.ReactNode;
+}) {
   return (
     <Card
       sx={{
@@ -274,14 +243,14 @@ function FeatureCard({ title, description, icon }: { title: string; description:
         flexDirection: "column",
         transition: "transform 0.3s ease, box-shadow 0.3s ease",
         borderRadius: 3,
-        border: '1px solid',
-        borderColor: 'divider',
-        overflow: 'visible',
-        background: 'rgba(255, 255, 255, 0.8)',
-        backdropFilter: 'blur(10px)',
+        border: "1px solid",
+        borderColor: "divider",
+        overflow: "visible",
+        background: "rgba(255, 255, 255, 0.8)",
+        backdropFilter: "blur(10px)",
         "&:hover": {
           transform: "translateY(-8px)",
-          boxShadow: '0 16px 32px rgba(0, 0, 0, 0.1)',
+          boxShadow: "0 16px 32px rgba(0, 0, 0, 0.1)",
         },
       }}
     >
@@ -294,12 +263,12 @@ function FeatureCard({ title, description, icon }: { title: string; description:
             width: 80,
             height: 80,
             borderRadius: "50%",
-            bgcolor: 'primary.main',
-            color: 'white',
+            bgcolor: "primary.main",
+            color: "white",
             mb: 3,
-            transform: 'translateY(-20px)',
-            mx: 'auto',
-            boxShadow: '0 8px 16px rgba(25, 118, 210, 0.25)',
+            transform: "translateY(-20px)",
+            mx: "auto",
+            boxShadow: "0 8px 16px rgba(25, 118, 210, 0.25)",
           }}
         >
           {icon}
@@ -310,8 +279,8 @@ function FeatureCard({ title, description, icon }: { title: string; description:
           gutterBottom
           sx={{
             fontWeight: 700,
-            textAlign: 'center',
-            mb: 2
+            textAlign: "center",
+            mb: 2,
           }}
         >
           {title}
@@ -320,8 +289,8 @@ function FeatureCard({ title, description, icon }: { title: string; description:
           variant="body1"
           color="text.secondary"
           sx={{
-            textAlign: 'center',
-            lineHeight: 1.6
+            textAlign: "center",
+            lineHeight: 1.6,
           }}
         >
           {description}

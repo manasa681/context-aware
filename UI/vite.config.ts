@@ -21,11 +21,27 @@ export default defineConfig({
     }),
     tsconfigPaths(),
   ],
+  resolve: {
+    dedupe: ["react", "react-dom", "@emotion/react", "@emotion/styled"],
+  },
   ssr: {
-    noExternal: ["@mui/icons-material"],
+    noExternal: [
+      "@mui/icons-material",
+      "@mui/material",
+      "@mui/system",
+      "@emotion/react",
+      "@emotion/styled",
+    ],
   },
   optimizeDeps: {
-    include: ["@mui/material", "@mui/icons-material"],
+    include: [
+      "@mui/material",
+      "@mui/icons-material",
+      "@mui/system",
+      "@emotion/react",
+      "@emotion/styled",
+      "@emotion/cache",
+    ],
     exclude: ["@mui/icons-material/esm"],
   },
   build: {

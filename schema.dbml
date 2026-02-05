@@ -1,0 +1,214 @@
+// CodeSage - Context-Aware Code Analysis Platform
+// Database Schema (DBML)
+// Storage: Neo4j Graph DB + File-based Context Storage
+
+// =============================================================
+// GRAPH NODES (Neo4j)
+// =============================================================
+
+Table root_module {
+  name varchar [pk, note: 'Full module path (e.g. "pandas")']
+  __name__ varchar [note: 'Simple module name']
+  source text [note: 'Full source code']
+  docstring text [note: 'Module docstring']
+  summary text [note: 'LLM-generated summary']
+  embedding "float[1024]" [note: 'Vector embedding (mxbai-embed-large-v1)']
+  import_statements text [note: 'All import statements in module']
+  import_as_aliases json [note: 'List of (original, alias) tuples']
+  shortest_call_path varchar [note: 'Shortest path from root']
+
+  indexes {
+    name [type: btree, name: 'root_module_index', note: 'Full-text index']
+    embedding [name: 'root_module_vector_index', note: 'Cosine vector index']
+  }
+
+  note: 'Top-level Python module ingested into the knowledge graph'
+}
+
+Table module {
+  name varchar [pk, note: 'Full module path (e.g. "pandas.core")']
+  __name__ varchar [note: 'Simple module name']
+  source text [note: 'Full source code']
+  docstring text [note: 'Module docstring']
+  summary text [note: 'LLM-generated summary']
+  embedding "float[1024]" [note: 'Vector embedding (mxbai-embed-large-v1)']
+  import_statements text [note: 'All import statements']
+  import_as_aliases json [note: 'List of (original, alias) tuples']
+  shortest_call_path varchar [note: 'Shortest path from parent']
+
+  indexes {
+    name [type: btree, name: 'module_index', note: 'Full-text index']
+    embedding [name: 'module_vector_index', note: 'Cosine vector index']
+  }
+
+  note: 'Submodule within a root module'
+}
+
+Table class {
+  name varchar [pk, note: 'Full class path (e.g. "pandas.DataFrame")']
+  __name__ varchar [note: 'Simple class name']
+  source text [note: 'Full class source code']
+  docstring text [note: 'Class docstring']
+  summary text [note: 'LLM-generated summary']
+  signature varchar [note: '__init__ signature if available']
+  llm_signature text [note: 'LLM-identified signature as JSON']
+  embedding "float[1024]" [note: 'Vector embedding (mxbai-embed-large-v1)']
+  shortest_call_path varchar [note: 'Shortest import path']
+  labels json [note: 'Additional labels: DUNDER, PRIVATE, INTERNAL']
+
+  indexes {
+    name [type: btree, name: 'class_index', note: 'Full-text index']
+    embedding [name: 'class_vector_index', note: 'Cosine vector index']
+  }
+
+  note: 'Python class extracted from a module'
+}
+
+Table function {
+  name varchar [pk, note: 'Full function path (e.g. "pandas.read_csv")']
+  __name__ varchar [note: 'Simple function name']
+  source text [note: 'Full function source code']
+  signature varchar [note: 'Function signature from inspect']
+  llm_signature text [note: 'LLM-identified signature as JSON']
+  docstring text [note: 'Function docstring']
+  summary text [note: 'LLM-generated summary']
+  embedding "float[1024]" [note: 'Vector embedding (mxbai-embed-large-v1)']
+  shortest_call_path varchar [note: 'Shortest import path']
+  labels json [note: 'Additional labels: DUNDER, PRIVATE, INTERNAL']
+
+  indexes {
+    name [type: btree, name: 'function_index', note: 'Full-text index']
+    embedding [name: 'function_vector_index', note: 'Cosine vector index']
+  }
+
+  note: 'Standalone function extracted from a module'
+}
+
+Table method {
+  name varchar [pk, note: 'Full method path (e.g. "pandas.DataFrame.iloc")']
+  __name__ varchar [note: 'Simple method name']
+  source text [note: 'Full method source code']
+  signature varchar [note: 'Method signature']
+  llm_signature text [note: 'LLM-identified signature as JSON']
+  docstring text [note: 'Method docstring']
+  summary text [note: 'LLM-generated summary']
+  embedding "float[1024]" [note: 'Vector embedding (mxbai-embed-large-v1)']
+  shortest_call_path varchar [note: 'Shortest import path']
+  labels json [note: 'Additional labels: DUNDER, PRIVATE, INTERNAL']
+
+  indexes {
+    name [type: btree, name: 'method_index', note: 'Full-text index']
+    embedding [name: 'method_vector_index', note: 'Cosine vector index']
+  }
+
+  note: 'Method belonging to a class (including inherited methods)'
+}
+
+// =============================================================
+// GRAPH RELATIONSHIPS (Neo4j Edges)
+// =============================================================
+
+// HAS_SUBMODULE: root_module -> module
+Ref has_submodule: root_module.name < module.name
+
+// HAS_CLASS: module/root_module -> class
+Ref has_class_from_root: root_module.name < class.name
+Ref has_class_from_module: module.name < class.name
+
+// HAS_FUNCTION: module/root_module -> function
+Ref has_function_from_root: root_module.name < function.name
+Ref has_function_from_module: module.name < function.name
+
+// HAS_METHOD: class -> method
+Ref has_method: class.name < method.name
+
+// INHERITS: class -> class (self-referencing)
+Ref inherits: class.name <> class.name
+
+// =============================================================
+// CONTEXT STORAGE (File-based JSON)
+// =============================================================
+
+Table context {
+  id varchar [pk, note: 'UUID for context']
+  title varchar [note: 'Auto-generated title for the conversation']
+
+  note: 'Chat conversation context, stored in contexts/{id}/ directory'
+}
+
+Table chat_message {
+  context_id varchar [ref: > context.id, note: 'Parent context UUID']
+  index int [note: 'Position in chat history (even=user, odd=ai)']
+  sender varchar [note: '"user" or "ai" (derived from index parity)']
+  text text [note: 'Message content']
+
+  indexes {
+    (context_id, index) [pk]
+  }
+
+  note: 'Messages stored as JSON array in contexts/{ctx_id}/chat_history.json'
+}
+
+// =============================================================
+// LLM CONFIGURATION
+// =============================================================
+
+Table llm_provider {
+  provider varchar [pk, note: '"Gemini", "Ollama", or "OpenAI"']
+
+  note: 'Available LLM providers'
+}
+
+Table llm_model {
+  id varchar [pk, note: 'Model ID (e.g. "gemini-2.0-flash")']
+  provider varchar [ref: > llm_provider.provider, note: 'Parent provider']
+  name varchar [note: 'Display name (e.g. "Flash 2.0")']
+  is_current boolean [default: false, note: 'Currently active model']
+
+  note: 'Available LLM models for chat'
+}
+
+// =============================================================
+// API REQUEST/RESPONSE SCHEMAS
+// =============================================================
+
+Table api_chat_request {
+  prompt text [note: 'User prompt/query']
+
+  note: 'POST /api/chat-workflow request body'
+}
+
+Table api_chat_response {
+  response text [note: 'AI-generated response']
+  ctx_id varchar [ref: > context.id, note: 'Context UUID']
+
+  note: 'POST /api/chat-workflow response body'
+}
+
+Table api_change_model_request {
+  provider varchar [ref: > llm_provider.provider, note: 'Provider name']
+  id varchar [ref: > llm_model.id, note: 'Model ID']
+
+  note: 'POST /api/change_model request body'
+}
+
+Table api_upload_module_request {
+  module_name varchar [note: 'Python module name to ingest']
+
+  note: 'POST /api/upload_module request body'
+}
+
+// =============================================================
+// ENUM-LIKE GROUPINGS
+// =============================================================
+
+Enum node_special_labels {
+  DUNDER [note: 'Names starting and ending with __']
+  PRIVATE [note: 'Names starting with __ but not ending with it']
+  INTERNAL [note: 'Names starting with _ or in internal paths']
+}
+
+Enum message_sender {
+  user
+  ai
+}

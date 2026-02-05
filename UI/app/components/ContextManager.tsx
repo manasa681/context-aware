@@ -57,8 +57,8 @@ const ContextManager: React.FC<ContextManagerProps> = ({ onContextLoad, onContex
       
       setContexts(contextsArray);
     } catch (err) {
-      setError('Error loading contexts: ' + (err instanceof Error ? err.message : String(err)));
-      console.error('Error fetching contexts:', err);
+      // Silently handle fetch failure (e.g. no backend running) — show empty list
+      setContexts([]);
     } finally {
       setLoading(false);
     }
